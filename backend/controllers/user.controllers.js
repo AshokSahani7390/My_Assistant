@@ -1,7 +1,9 @@
 
 import geminiResponse from "../gemini.js";
 import User from "../models/user.model.js";
+import uploadOnCloudinary from "../config/cloudinary.js";
 import moment from "moment/moment.js";
+
 export const getCurrentUser = async (req, res) => {
   try {
     const userId = req.userId;
@@ -10,30 +12,46 @@ export const getCurrentUser = async (req, res) => {
       return res.status(400).json({ message: "user not found" });
     }
 
-    return res.status(200).json(user);
+    return res.status(200).json({ user });
   } catch (err) {
+    console.log("getCurrentUser error:", err);
     return res.status(400).json({ message: "get current user error" });
   }
 };
 
 export const updateAssistant = async (req, res) => {
   try {
+    console.log("=== updateAssistant called ===");
+    console.log("req.body:", req.body);
+    console.log("req.file:", req.file ? { filename: req.file.filename, path: req.file.path, size: req.file.size } : "no file");
+    console.log("req.userId:", req.userId);
+
     const { assistantName, imageUrl } = req.body;
     if (!assistantName) {
+      console.log("ERROR: No assistant name");
       return res.status(400).json({ message: "Assistant name required" });
     }
     let finalImage;
     if (req.file) {
-      const upload = await uploadOnCloudinary(req.file.path);
-      finalImage = upload.secure_url;
+      try {
+        const uploadResult = await uploadOnCloudinary(req.file.path);
+        finalImage = uploadResult.secure_url;
+        console.log("Cloudinary URL:", finalImage);
+      } catch (cloudinaryErr) {
+        console.log("Cloudinary upload failed:", cloudinaryErr.message);
+        // Fallback: serve from local public folder
+        finalImage = `http://localhost:${process.env.PORT || 8000}/${encodeURIComponent(req.file.filename)}`;
+        console.log("Local fallback URL:", finalImage);
+      }
     } else if (imageUrl) {
       finalImage = imageUrl;
+      console.log("Using imageUrl:", finalImage);
     } else {
+      console.log("ERROR: No image provided");
       return res.status(400).json({ message: "image required " });
     }
-    console.log(req.file);
-    console.log(req.body);
 
+    console.log("Updating user:", req.userId, "with image:", finalImage, "name:", assistantName);
     const user = await User.findByIdAndUpdate(
       req.userId,
       {
@@ -43,15 +61,18 @@ export const updateAssistant = async (req, res) => {
       { new: true },
     ).select("-password");
 
-    return res.status(200).json(user);
+    console.log("Update success, user:", user?._id);
+    return res.status(200).json({ user });
   } catch (err) {
-    return res.status(400).json({ message: "update assistant  error" });
+    console.log("updateAssistant FULL ERROR:", err);
+    console.log("Error stack:", err.stack);
+    return res.status(400).json({ message: "update assistant error" });
   }
 };
 
 export const askToAssistant = async (req, res) => {
   try {
-    const {command } = req.body;
+    const { command } = req.body;
     const user = await User.findById(req.userId);
     user.history.push(command);
     user.save();
@@ -59,9 +80,9 @@ export const askToAssistant = async (req, res) => {
     const assistantName = user.assistantName;
     const result = await geminiResponse(command, assistantName, userName);
     let geminiResult;
-    try{
+    try {
       geminiResult = JSON.parse(result);
-    }catch(err){
+    } catch (err) {
       console.log("Invalid JSON from Gemini:", result);
       return res.status(500).json({
         response: "Invalid response format from Ai"
@@ -104,14 +125,14 @@ export const askToAssistant = async (req, res) => {
       case "facebook_open":
       case "weather-show":
         return res.json({
-            type,
-            userInput:geminiResult.userInput,
-            response: geminiResult.response,
+          type,
+          userInput: geminiResult.userInput,
+          response: geminiResult.response,
         })
-        default:
-            return res.status(400).json({response : "I didn't understand that command"});
+      default:
+        return res.status(400).json({ response: "I didn't understand that command" });
     }
   } catch (err) {
-     return res.status(400).json({response : "Ask assistant error"});
-    }
+    return res.status(400).json({ response: "Ask assistant error" });
+  }
 };
